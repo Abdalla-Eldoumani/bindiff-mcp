@@ -1,9 +1,66 @@
 import { z } from 'zod';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { Binutils } from '../lib/binutils.js';
-import { parseNmOutput, parseReadelfHeader, parseReadelfSections } from '../lib/parser.js';
-import { diffSymbols, diffSections, filterSymbols, filterDefinedSymbols } from '../lib/differ.js';
+import { AddressBook, diffCode, parseCode } from '../lib/code.js';
+import { parseReadelfHeader, parseReadelfSections } from '../lib/parser.js';
+import { diffSymbols, diffSections, filterSymbols, filterDefinedSymbols, sameSizeOtherBytes } from '../lib/differ.js';
 import { formatBytes, formatSizeChange, formatPercent, formatTable } from '../utils/format.js';
+import { READ_ONLY, reply } from './reply.js';
+
+// Functions listed by compare_binaries before it says how many more there are
+const MAX_CHANGES = 50;
+
+async function readBuild(binutils: Binutils, path: string) {
+  const [header, sections, { symbols, note }, bytes] = await Promise.all([
+    binutils.readelf(path, ['-h']).then(parseReadelfHeader),
+    binutils.readelf(path, ['-S', '-W']).then(parseReadelfSections),
+    binutils.symbols(path),
+    binutils.read(path),
+  ]);
+  return { path, header, sections, symbols, note, bytes };
+}
+
+type Build = Awaited<ReturnType<typeof readBuild>>;
+
+function reportBytes(a: Build, b: Build, sections: RegExp): string {
+  const names = sameSizeOtherBytes(a, b).filter(name => sections.test(name));
+  if (names.length === 0) return '';
+  return `Same size, different bytes: ${names.join(', ')}. (A stored address that moved is enough for that.)\n\n`;
+}
+
+/**
+ * The part of the report about what's inside, and not just how big it is
+ */
+async function reportContents(binutils: Binutils, a: Build, b: Build): Promise<string> {
+  const notCompared = (why: string) =>
+    `### Code\n\nNot compared function by function. ${why}\n\n${reportBytes(a, b, /^\.(text|rodata|data)/)}`;
+
+  const stripped = [a, b].find(build => build.note);
+  if (stripped) return notCompared(`${stripped.path} is stripped, so there are no names to go by.`);
+  if (a.header.machine !== b.header.machine) return notCompared('They were built for different processors.');
+  try {
+    const [codeA, codeB] = await Promise.all([a, b].map(async build => {
+      const output = await binutils.disassemble(build.path, ['--no-show-raw-insn', '--disassembler-options=intel']);
+      const book = new AddressBook(build.symbols, build.sections, build.bytes);
+      return parseCode(output, book, build.header.type.startsWith('EXEC'));
+    }));
+    const changes = diffCode(codeA, codeB);
+    const rows = changes.slice(0, MAX_CHANGES).map(c => [
+      c.name,
+      c.oldCount === c.newCount ? `${c.newCount}` : `${c.oldCount} -> ${c.newCount}`,
+      c.oldInstruction,
+      c.newInstruction,
+    ]);
+    let result = `### Functions whose code changed: ${changes.length}\n\n`;
+    if (rows.length > 0) {
+      result += formatTable(['Function', 'Instructions', 'First difference, old', 'New'], rows) + '\n\n';
+    }
+    if (changes.length > MAX_CHANGES) result += `_... and ${changes.length - MAX_CHANGES} more_\n\n`;
+    return result + reportBytes(a, b, /^\.(rodata|data)/);
+  } catch (error) {
+    return notCompared(error instanceof Error ? error.message : String(error));
+  }
+}
 
 /**
  * Register comparison tools with the MCP server
@@ -12,53 +69,27 @@ export function registerCompareTools(server: McpServer, binutils: Binutils): voi
   // compare_binaries - High-level comparison
   server.tool(
     'compare_binaries',
-    'Compare two binary files and show high-level differences',
+    'Compare two builds of a program and say what changed: the functions whose code is different, with the first instruction that differs, then sizes, and added and removed symbols. Reads both files and changes nothing.',
     {
       binary_a: z.string().describe('Path to first (old) binary'),
       binary_b: z.string().describe('Path to second (new) binary'),
     },
-    async ({ binary_a, binary_b }) => {
-      try {
-        // Get headers for both binaries
-        const [headerOutputA, headerOutputB] = await Promise.all([
-          binutils.readelf(binary_a, ['-h']),
-          binutils.readelf(binary_b, ['-h']),
-        ]);
-        const headerA = parseReadelfHeader(headerOutputA);
-        const headerB = parseReadelfHeader(headerOutputB);
+    READ_ONLY,
+    ({ binary_a, binary_b }) =>
+      reply('comparing binaries', async () => {
+        const [a, b] = await Promise.all([readBuild(binutils, binary_a), readBuild(binutils, binary_b)]);
 
-        // Get sections for both binaries
-        const [sectionsOutputA, sectionsOutputB] = await Promise.all([
-          binutils.readelf(binary_a, ['-S', '-W']),
-          binutils.readelf(binary_b, ['-S', '-W']),
-        ]);
-        const sectionsA = parseReadelfSections(sectionsOutputA);
-        const sectionsB = parseReadelfSections(sectionsOutputB);
-
-        // Get symbols for both binaries
-        const [symbolsOutputA, symbolsOutputB] = await Promise.all([
-          binutils.nm(binary_a, ['--print-size', '-C']),
-          binutils.nm(binary_b, ['--print-size', '-C']),
-        ]);
-        const symbolsA = parseNmOutput(symbolsOutputA);
-        const symbolsB = parseNmOutput(symbolsOutputB);
-
-        // Calculate diffs
-        const symbolDiff = diffSymbols(
-          filterDefinedSymbols(symbolsA),
-          filterDefinedSymbols(symbolsB)
-        );
-        const sectionDiff = diffSections(sectionsA, sectionsB);
+        const symbolDiff = diffSymbols(filterDefinedSymbols(a.symbols), filterDefinedSymbols(b.symbols));
 
         // Get function counts
-        const functionsA = symbolsA.filter(s => s.type === 'T' || s.type === 't');
-        const functionsB = symbolsB.filter(s => s.type === 'T' || s.type === 't');
+        const functionsA = a.symbols.filter(s => s.type === 'T' || s.type === 't');
+        const functionsB = b.symbols.filter(s => s.type === 'T' || s.type === 't');
 
         // Calculate total sizes
-        const textA = sectionsA.find(s => s.name === '.text')?.size ?? 0;
-        const textB = sectionsB.find(s => s.name === '.text')?.size ?? 0;
-        const totalA = sectionsA.reduce((sum, s) => sum + s.size, 0);
-        const totalB = sectionsB.reduce((sum, s) => sum + s.size, 0);
+        const textA = a.sections.find(s => s.name === '.text')?.size ?? 0;
+        const textB = b.sections.find(s => s.name === '.text')?.size ?? 0;
+        const totalA = a.sections.reduce((sum, s) => sum + s.size, 0);
+        const totalB = b.sections.reduce((sum, s) => sum + s.size, 0);
 
         const sizeChange = totalB - totalA;
         const percentChange = totalA > 0 ? (sizeChange / totalA) * 100 : 0;
@@ -69,8 +100,12 @@ export function registerCompareTools(server: McpServer, binutils: Binutils): voi
         result += `| | Old | New |\n`;
         result += `|---|---|---|\n`;
         result += `| **File** | ${binary_a} | ${binary_b} |\n`;
-        result += `| **Architecture** | ${headerA.machine} | ${headerB.machine} |\n`;
-        result += `| **Format** | ${headerA.format} | ${headerB.format} |\n\n`;
+        result += `| **Architecture** | ${a.header.machine} | ${b.header.machine} |\n`;
+        result += `| **Format** | ${a.header.format} | ${b.header.format} |\n\n`;
+
+        if (a.bytes.equals(b.bytes)) return `${result}The two files are identical.\n`;
+
+        result += await reportContents(binutils, a, b);
 
         result += `### Size Changes\n\n`;
         result += `| Metric | Old | New | Change |\n`;
@@ -80,9 +115,10 @@ export function registerCompareTools(server: McpServer, binutils: Binutils): voi
         result += `| Functions | ${functionsA.length} | ${functionsB.length} | ${functionsB.length - functionsA.length >= 0 ? '+' : ''}${functionsB.length - functionsA.length} |\n\n`;
 
         result += `### Symbol Summary\n\n`;
+        result += a.note + b.note;
         result += `- **Added**: ${symbolDiff.summary.totalAdded} symbols\n`;
         result += `- **Removed**: ${symbolDiff.summary.totalRemoved} symbols\n`;
-        result += `- **Modified**: ${symbolDiff.summary.totalModified} symbols\n`;
+        result += `- **Resized**: ${symbolDiff.summary.totalModified} symbols\n`;
         result += `- **Net size change**: ${formatSizeChange(symbolDiff.summary.netSizeChange)}\n\n`;
 
         // Show top changes
@@ -112,21 +148,14 @@ export function registerCompareTools(server: McpServer, binutils: Binutils): voi
           result += formatTable(['Symbol', 'Size'], rows);
         }
 
-        return { content: [{ type: 'text', text: result }] };
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        return {
-          content: [{ type: 'text', text: `Error comparing binaries: ${message}` }],
-          isError: true,
-        };
-      }
-    }
+        return result;
+      })
   );
 
   // diff_symbols - Detailed symbol diff
   server.tool(
     'diff_symbols',
-    'Get detailed symbol-level differences between two binaries',
+    'List the symbols that were added, removed or resized between two binaries. It goes by name and size. To see code that changed without changing size, use compare_binaries. Reads both files and changes nothing.',
     {
       binary_a: z.string().describe('Path to first (old) binary'),
       binary_b: z.string().describe('Path to second (new) binary'),
@@ -136,34 +165,27 @@ export function registerCompareTools(server: McpServer, binutils: Binutils): voi
         .default('all')
         .describe('Filter by symbol type'),
     },
-    async ({ binary_a, binary_b, symbol_type }) => {
-      try {
-        // Get symbols for both binaries
-        const [symbolsOutputA, symbolsOutputB] = await Promise.all([
-          binutils.nm(binary_a, ['--print-size', '-C']),
-          binutils.nm(binary_b, ['--print-size', '-C']),
-        ]);
-
-        let symbolsA = filterDefinedSymbols(parseNmOutput(symbolsOutputA));
-        let symbolsB = filterDefinedSymbols(parseNmOutput(symbolsOutputB));
-
-        // Filter by type
-        symbolsA = filterSymbols(symbolsA, symbol_type ?? 'all');
-        symbolsB = filterSymbols(symbolsB, symbol_type ?? 'all');
-
-        const diff = diffSymbols(symbolsA, symbolsB);
+    READ_ONLY,
+    ({ binary_a, binary_b, symbol_type }) =>
+      reply('diffing symbols', async () => {
+        const [a, b] = await Promise.all([binutils.symbols(binary_a), binutils.symbols(binary_b)]);
+        const diff = diffSymbols(
+          filterSymbols(filterDefinedSymbols(a.symbols), symbol_type),
+          filterSymbols(filterDefinedSymbols(b.symbols), symbol_type)
+        );
 
         let result = `## Symbol Diff: ${binary_a} → ${binary_b}\n\n`;
+        result += a.note + b.note;
         result += `Filter: **${symbol_type}**\n\n`;
 
         result += `### Summary\n`;
         result += `- Added: ${diff.summary.totalAdded}\n`;
         result += `- Removed: ${diff.summary.totalRemoved}\n`;
-        result += `- Modified: ${diff.summary.totalModified}\n`;
+        result += `- Resized: ${diff.summary.totalModified}\n`;
         result += `- Net size change: ${formatSizeChange(diff.summary.netSizeChange)}\n\n`;
 
         if (diff.modified.length > 0) {
-          result += `### Modified Symbols (${diff.modified.length})\n\n`;
+          result += `### Resized Symbols (${diff.modified.length})\n\n`;
           const rows = diff.modified.slice(0, 50).map(m => [
             m.name,
             formatBytes(m.oldSize),
@@ -200,47 +222,41 @@ export function registerCompareTools(server: McpServer, binutils: Binutils): voi
           }
         }
 
-        return { content: [{ type: 'text', text: result }] };
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        return {
-          content: [{ type: 'text', text: `Error diffing symbols: ${message}` }],
-          isError: true,
-        };
-      }
-    }
+        return result;
+      })
   );
 
   // diff_sections - Section comparison
   server.tool(
     'diff_sections',
-    'Compare sections between two binaries',
+    'Compare the sections of two binaries: added, removed, resized, and the ones whose bytes differ at the same size. Reads both files and changes nothing.',
     {
       binary_a: z.string().describe('Path to first (old) binary'),
       binary_b: z.string().describe('Path to second (new) binary'),
     },
-    async ({ binary_a, binary_b }) => {
-      try {
-        // Get sections for both binaries
-        const [sectionsOutputA, sectionsOutputB] = await Promise.all([
-          binutils.readelf(binary_a, ['-S', '-W']),
-          binutils.readelf(binary_b, ['-S', '-W']),
-        ]);
-        const sectionsA = parseReadelfSections(sectionsOutputA);
-        const sectionsB = parseReadelfSections(sectionsOutputB);
-
-        const diff = diffSections(sectionsA, sectionsB);
+    READ_ONLY,
+    ({ binary_a, binary_b }) =>
+      reply('diffing sections', async () => {
+        const [a, b] = await Promise.all(
+          [binary_a, binary_b].map(async path => ({
+            sections: parseReadelfSections(await binutils.readelf(path, ['-S', '-W'])),
+            bytes: await binutils.read(path),
+          }))
+        );
+        const diff = diffSections(a.sections, b.sections);
+        const otherBytes = sameSizeOtherBytes(a, b);
 
         let result = `## Section Diff: ${binary_a} → ${binary_b}\n\n`;
 
         result += `### Summary\n`;
         result += `- Added sections: ${diff.summary.totalAdded}\n`;
         result += `- Removed sections: ${diff.summary.totalRemoved}\n`;
-        result += `- Modified sections: ${diff.summary.totalModified}\n`;
+        result += `- Resized sections: ${diff.summary.totalModified}\n`;
+        result += `- Same size, different bytes: ${otherBytes.join(', ') || 'none'}\n`;
         result += `- Net size change: ${formatSizeChange(diff.summary.netSizeChange)}\n\n`;
 
         if (diff.modified.length > 0) {
-          result += `### Modified Sections\n\n`;
+          result += `### Resized Sections\n\n`;
           const rows = diff.modified.map(m => [
             m.name,
             formatBytes(m.oldSize),
@@ -263,76 +279,59 @@ export function registerCompareTools(server: McpServer, binutils: Binutils): voi
           result += formatTable(['Section', 'Type', 'Size'], rows);
         }
 
-        return { content: [{ type: 'text', text: result }] };
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        return {
-          content: [{ type: 'text', text: `Error diffing sections: ${message}` }],
-          isError: true,
-        };
-      }
-    }
+        return result;
+      })
   );
 
   // hexdump_section - Hex dump of a section
   server.tool(
     'hexdump_section',
-    'Get a hex dump of a specific section or address range',
+    'Get a hex dump of a specific section or address range. Reads the file and changes nothing.',
     {
       binary_path: z.string().describe('Path to the binary file'),
       section: z.string().optional().describe('Section name (e.g., .text, .data)'),
-      start_address: z.string().optional().describe('Start address (hex)'),
-      length: z.number().optional().default(256).describe('Number of bytes to dump'),
+      start_address: z
+        .string()
+        .regex(/^(0x)?[0-9a-fA-F]{1,16}$/, 'Write the address in hex, like 0x401000.')
+        .optional()
+        .describe('Start address (hex)'),
+      length: z.number().int().min(1).max(16384).optional().default(256).describe('Number of bytes to dump (1-16384)'),
     },
-    async ({ binary_path, section, start_address, length }) => {
-      try {
+    READ_ONLY,
+    ({ binary_path, section, start_address, length }) =>
+      reply('dumping section', async () => {
         const args = ['-s'];
+        let start = start_address ? BigInt(`0x${start_address.replace(/^0x/i, '')}`) : undefined;
 
         if (section) {
-          args.push(`-j`, section);
+          const sections = parseReadelfSections(await binutils.readelf(binary_path, ['-S', '-W']));
+          const found = sections.find(s => s.name === section);
+          if (!found) {
+            throw new Error(`There's no section called ${section}. It has ${sections.map(s => s.name).join(', ')}.`);
+          }
+          args.push(`--section=${section}`);
+          start ??= BigInt(`0x${found.address}`);
+        }
+        if (start !== undefined) {
+          args.push(`--start-address=${start}`, `--stop-address=${start + BigInt(length)}`);
         }
 
-        if (start_address) {
-          args.push(`--start-address=${start_address}`);
+        // A heading for each section, then rows of 16 bytes
+        const lines = (await binutils.objdump(binary_path, args)).split('\n');
+        const rows = lines.filter(l => /^(Contents of section| [0-9a-f]+ )/.test(l));
+        const dump: string[] = [];
+        let left = Math.ceil(length / 16);
+        for (const row of rows) {
+          if (left === 0) break;
+          if (row.startsWith(' ')) left--;
+          dump.push(row);
         }
 
-        if (length) {
-          // objdump doesn't have a direct length option, so we'll truncate output
+        const what = section ? `${binary_path} (section: ${section})` : binary_path;
+        if (dump.length === 0) {
+          return `## Hex Dump: ${what}\n\nThere are no bytes at that address.\n`;
         }
-
-        const output = await binutils.objdump(binary_path, args);
-
-        // Limit output to approximately the requested length
-        const lines = output.split('\n');
-        const headerLines = lines.filter(l => l.startsWith('Contents of section'));
-        const dataLines = lines.filter(l => /^ [0-9a-f]+ /.test(l));
-
-        // Each line is typically 16 bytes
-        const maxLines = Math.ceil(length / 16);
-        const truncatedData = dataLines.slice(0, maxLines);
-
-        let result = `## Hex Dump: ${binary_path}`;
-        if (section) {
-          result += ` (section: ${section})`;
-        }
-        result += `\n\n`;
-
-        result += '```\n';
-        result += [...headerLines.slice(0, 1), ...truncatedData].join('\n');
-        result += '\n```';
-
-        if (dataLines.length > maxLines) {
-          result += `\n\n_Showing ${maxLines * 16} of ${dataLines.length * 16} bytes_`;
-        }
-
-        return { content: [{ type: 'text', text: result }] };
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        return {
-          content: [{ type: 'text', text: `Error dumping section: ${message}` }],
-          isError: true,
-        };
-      }
-    }
+        return `## Hex Dump: ${what}\n\n\`\`\`\n${dump.join('\n')}\n\`\`\``;
+      })
   );
 }
