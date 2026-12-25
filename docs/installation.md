@@ -1,6 +1,6 @@
 # Installation
 
-bindiff-mcp needs Node.js 20 or newer and GNU binutils (`nm`, `objdump`, `readelf`, `size`) on `PATH`.
+bindiff-mcp needs Node.js 20 or newer and GNU binutils (`nm`, `objdump`, `readelf`) on `PATH`.
 
 ## GNU binutils
 
@@ -33,20 +33,22 @@ Homebrew installs binutils keg-only, so the tools are not linked onto `PATH`. Wi
 
 Windows with [MSYS2](https://www.msys2.org/): in an MSYS2 shell run `pacman -S binutils`, then add the MSYS2 `usr\bin` directory (`C:\msys64\usr\bin` in a default install) to `PATH`.
 
-Check that all four are found:
+Check that all three are found:
 
 ```bash
-nm --version && objdump --version && readelf --version && size --version
+nm --version && objdump --version && readelf --version
 ```
 
 ## Cross toolchains
 
-To disassemble binaries built for another architecture, install binutils for that target and set `BINDIFF_TOOLCHAIN_PREFIX` (see [configuration.md](configuration.md)). For AArch64 on Debian or Ubuntu:
+To disassemble ARM64 programs on a computer that isn't one, install the tools for it. The server finds them by itself. On Debian or Ubuntu:
 
 ```bash
 sudo apt install binutils-aarch64-linux-gnu
 aarch64-linux-gnu-objdump --version
 ```
+
+For other processors, install binutils for that target and set `BINDIFF_TOOLCHAIN_PREFIX` (see [configuration.md](configuration.md)).
 
 ## bindiff-mcp
 
@@ -66,9 +68,9 @@ npm start
 The output ends with:
 
 ```
-[bindiff-mcp] Starting bindiff-mcp v1.0.0
+[bindiff-mcp] Starting bindiff-mcp v1.1.0
 [bindiff-mcp] Checking binutils availability...
-[bindiff-mcp] Available tools: nm, objdump, readelf, size
+[bindiff-mcp] Available tools: nm, objdump, readelf
 [bindiff-mcp] Tools registered successfully
 [bindiff-mcp] Server connected and ready
 ```
