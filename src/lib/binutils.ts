@@ -1,37 +1,36 @@
 import { execFile } from 'child_process';
+import { stat } from 'fs/promises';
+import path from 'path';
 import { promisify } from 'util';
-import { access } from 'fs/promises';
 
 const execFileAsync = promisify(execFile);
 
 const DEFAULT_TIMEOUT = 30000; // 30 seconds
+const MAX_OUTPUT = 50 * 1024 * 1024; // 50MB buffer for large binaries
+
+const TOOLS = ['nm', 'objdump', 'readelf'];
 
 /**
  * Wrapper class for GNU binutils commands
  */
 export class Binutils {
-  private prefix: string;
-
-  constructor(prefix?: string) {
-    this.prefix = prefix ?? process.env.BINDIFF_TOOLCHAIN_PREFIX ?? '';
-  }
-
   /**
-   * Get the full command name with optional toolchain prefix
+   * @param prefix Put in front of every command, for a cross toolchain
    */
-  private cmd(tool: string): string {
-    return `${this.prefix}${tool}`;
-  }
+  constructor(private prefix = '') {}
 
   /**
    * Execute a binutils command
    */
-  private async exec(tool: string, args: string[]): Promise<string> {
-    const command = this.cmd(tool);
+  private async exec(command: string, args: string[]): Promise<string> {
     try {
       const { stdout } = await execFileAsync(command, args, {
         timeout: DEFAULT_TIMEOUT,
-        maxBuffer: 50 * 1024 * 1024, // 50MB buffer for large binaries
+        maxBuffer: MAX_OUTPUT,
+        // The parsers read the English output.
+        env: { ...process.env, LC_ALL: 'C' },
+        // Windows looks for a program in the working directory first, and that can be somebody else's repo.
+        cwd: path.dirname(process.execPath),
       });
       return stdout;
     } catch (error) {
@@ -50,54 +49,41 @@ export class Binutils {
   }
 
   /**
-   * Run nm command to list symbols
-   * @param binary Path to the binary file
-   * @param args Additional arguments for nm
+   * Turn a name the caller gave into the full path of a file it may open.
+   *
+   * The tools take an argument that starts with "-" as an option, and one that starts with "@" as a
+   * file full of options, nm's --plugin among them. A full path never starts with either.
    */
-  async nm(binary: string, args: string[] = []): Promise<string> {
-    await this.validateFile(binary);
-    return this.exec('nm', [...args, binary]);
-  }
-
-  /**
-   * Run objdump command for disassembly and more
-   * @param binary Path to the binary file
-   * @param args Additional arguments for objdump
-   */
-  async objdump(binary: string, args: string[] = []): Promise<string> {
-    await this.validateFile(binary);
-    return this.exec('objdump', [...args, binary]);
-  }
-
-  /**
-   * Run readelf command for ELF file analysis
-   * @param binary Path to the binary file
-   * @param args Additional arguments for readelf
-   */
-  async readelf(binary: string, args: string[] = []): Promise<string> {
-    await this.validateFile(binary);
-    return this.exec('readelf', [...args, binary]);
-  }
-
-  /**
-   * Run size command for section size summary
-   * @param binary Path to the binary file
-   * @param args Additional arguments for size
-   */
-  async size(binary: string, args: string[] = []): Promise<string> {
-    await this.validateFile(binary);
-    return this.exec('size', [...args, binary]);
-  }
-
-  /**
-   * Validate that a file exists and is accessible
-   */
-  private async validateFile(filepath: string): Promise<void> {
-    try {
-      await access(filepath);
-    } catch {
-      throw new Error(`File not found or not accessible: ${filepath}`);
+  private async resolveFile(name: string): Promise<string> {
+    const file = path.resolve(name);
+    const info = await stat(file).catch(() => {
+      throw new Error(`File not found or not accessible: ${name}`);
+    });
+    if (!info.isFile()) {
+      throw new Error(`Not a regular file: ${name}`);
     }
+    return file;
+  }
+
+  /**
+   * Run nm on a file
+   */
+  async nm(binary: string, args: string[]): Promise<string> {
+    return this.exec(`${this.prefix}nm`, [...args, await this.resolveFile(binary)]);
+  }
+
+  /**
+   * Run objdump on a file
+   */
+  async objdump(binary: string, args: string[]): Promise<string> {
+    return this.exec(`${this.prefix}objdump`, [...args, await this.resolveFile(binary)]);
+  }
+
+  /**
+   * Run readelf on a file
+   */
+  async readelf(binary: string, args: string[]): Promise<string> {
+    return this.exec(`${this.prefix}readelf`, [...args, await this.resolveFile(binary)]);
   }
 
   /**
@@ -105,13 +91,12 @@ export class Binutils {
    * Returns list of available and missing tools
    */
   async checkAvailability(): Promise<{ available: string[]; missing: string[] }> {
-    const tools = ['nm', 'objdump', 'readelf', 'size'];
     const available: string[] = [];
     const missing: string[] = [];
 
-    for (const tool of tools) {
+    for (const tool of TOOLS) {
       try {
-        await execFileAsync(this.cmd(tool), ['--version'], { timeout: 5000 });
+        await this.exec(`${this.prefix}${tool}`, ['--version']);
         available.push(tool);
       } catch {
         missing.push(tool);
