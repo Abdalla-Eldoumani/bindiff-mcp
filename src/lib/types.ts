@@ -84,21 +84,3 @@ export interface SectionDiff {
     netSizeChange: number;
   };
 }
-
-/**
- * High-level binary comparison result
- */
-export interface BinaryComparison {
-  fileA: string;
-  fileB: string;
-  archA: string;
-  archB: string;
-  sizeA: number;
-  sizeB: number;
-  sizeChange: number;
-  percentChange: number;
-  functionCountA: number;
-  functionCountB: number;
-  symbolDiff: SymbolDiff;
-  sectionDiff: SectionDiff;
-}
