@@ -304,12 +304,8 @@ export function registerCompareTools(server: McpServer, binutils: Binutils): voi
 
         // Limit output to approximately the requested length
         const lines = output.split('\n');
-        const headerLines = lines.filter(
-          l => l.includes(':') === false || l.includes('file format')
-        );
-        const dataLines = lines.filter(
-          l => l.includes(':') && !l.includes('file format')
-        );
+        const headerLines = lines.filter(l => l.startsWith('Contents of section'));
+        const dataLines = lines.filter(l => /^ [0-9a-f]+ /.test(l));
 
         // Each line is typically 16 bytes
         const maxLines = Math.ceil(length / 16);
@@ -322,7 +318,7 @@ export function registerCompareTools(server: McpServer, binutils: Binutils): voi
         result += `\n\n`;
 
         result += '```\n';
-        result += [...headerLines.slice(0, 2), ...truncatedData].join('\n');
+        result += [...headerLines.slice(0, 1), ...truncatedData].join('\n');
         result += '\n```';
 
         if (dataLines.length > maxLines) {
