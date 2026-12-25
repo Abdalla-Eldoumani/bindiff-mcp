@@ -1,5 +1,5 @@
 import { execFile } from 'child_process';
-import { stat } from 'fs/promises';
+import { realpath, stat } from 'fs/promises';
 import path from 'path';
 import { promisify } from 'util';
 import { parseNmOutput, parseReadelfHeader } from './parser.js';
@@ -18,8 +18,12 @@ const TOOLS = ['nm', 'objdump', 'readelf'];
 export class Binutils {
   /**
    * @param prefix Put in front of every command, for a cross toolchain
+   * @param filesDir When set, the only folder files are opened from
    */
-  constructor(private prefix = '') {}
+  constructor(
+    private prefix = '',
+    private filesDir = ''
+  ) {}
 
   /**
    * Execute a binutils command
@@ -66,6 +70,12 @@ export class Binutils {
     });
     if (!info.isFile()) {
       throw new Error(`Not a regular file: ${name}`);
+    }
+    if (this.filesDir) {
+      const inside = path.relative(await realpath(this.filesDir), await realpath(file));
+      if (path.isAbsolute(inside) || inside.split(path.sep)[0] === '..') {
+        throw new Error(`${name} is outside ${this.filesDir}, the only folder this server opens files from.`);
+      }
     }
     return file;
   }
