@@ -4,9 +4,7 @@ import {
   formatPercent,
   formatSizeChange,
   formatTable,
-  truncate,
   formatSymbolType,
-  formatAddress,
 } from '../src/utils/format.js';
 
 describe('formatBytes', () => {
@@ -104,6 +102,13 @@ describe('formatTable', () => {
     expect(result).toBe('');
   });
 
+  it('keeps a name from the file inside its cell', () => {
+    const table = formatTable(['Name'], [['operator|(Mode, Mode)'], ['x'.repeat(5000)]]);
+    const [, , pipe, long] = table.split('\n');
+    expect(pipe).toContain('operator\\|(Mode, Mode)');
+    expect(long.length).toBeLessThan(200);
+  });
+
   it('handles empty cells', () => {
     const headers = ['A', 'B'];
     const rows = [['value', '']];
@@ -111,24 +116,6 @@ describe('formatTable', () => {
     const result = formatTable(headers, rows);
 
     expect(result).toContain('| value |');
-  });
-});
-
-describe('truncate', () => {
-  it('returns short strings unchanged', () => {
-    expect(truncate('hello', 10)).toBe('hello');
-  });
-
-  it('truncates long strings with ellipsis', () => {
-    expect(truncate('hello world', 8)).toBe('hello...');
-  });
-
-  it('handles exact length', () => {
-    expect(truncate('hello', 5)).toBe('hello');
-  });
-
-  it('handles very short max length', () => {
-    expect(truncate('hello', 4)).toBe('h...');
   });
 });
 
@@ -144,19 +131,5 @@ describe('formatSymbolType', () => {
   it('returns unknown types as-is', () => {
     expect(formatSymbolType('X')).toBe('X');
     expect(formatSymbolType('?')).toBe('?');
-  });
-});
-
-describe('formatAddress', () => {
-  it('formats short addresses with padding', () => {
-    expect(formatAddress('1000')).toBe('0x0000000000001000');
-  });
-
-  it('handles 0x prefix', () => {
-    expect(formatAddress('0x1000')).toBe('0x0000000000001000');
-  });
-
-  it('handles full-length addresses', () => {
-    expect(formatAddress('ffffffffffffffff')).toBe('0xffffffffffffffff');
   });
 });
