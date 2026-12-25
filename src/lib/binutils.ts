@@ -2,7 +2,7 @@ import { execFile } from 'child_process';
 import { stat } from 'fs/promises';
 import path from 'path';
 import { promisify } from 'util';
-import { parseNmOutput } from './parser.js';
+import { parseNmOutput, parseReadelfHeader } from './parser.js';
 import { Symbol } from './types.js';
 
 const execFileAsync = promisify(execFile);
@@ -85,6 +85,31 @@ export class Binutils {
       ? 'These are its dynamic symbols, which are what it imports and exports.'
       : 'It has no symbols left at all.';
     return { symbols: dynamic, note: `_${binary} is stripped. ${rest}_\n\n` };
+  }
+
+  /**
+   * Disassemble the code of a file. The host's objdump often knows only its own processor, so ARM64
+   * files fall back to the cross tool.
+   */
+  async disassemble(binary: string, args: string[] = []): Promise<string> {
+    const options = ['-d', '-C', ...args, await this.resolveFile(binary)];
+    try {
+      return await this.exec(`${this.prefix}objdump`, options);
+    } catch (error) {
+      if (!String(error).includes("can't disassemble for architecture")) throw error;
+    }
+
+    const { machine } = parseReadelfHeader(await this.readelf(binary, ['-h']));
+    if (machine !== 'AArch64') {
+      throw new Error(
+        `This is a ${machine} file, and ${this.prefix}objdump can't disassemble it. ` +
+          `Set BINDIFF_TOOLCHAIN_PREFIX to a toolchain that can.`
+      );
+    }
+    return this.exec('aarch64-linux-gnu-objdump', options).catch(error => {
+      if (!String(error).includes('Command not found')) throw error;
+      throw new Error('This is an ARM64 file. Install binutils-aarch64-linux-gnu to disassemble it.');
+    });
   }
 
   /**
