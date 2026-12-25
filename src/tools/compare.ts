@@ -66,7 +66,6 @@ async function reportContents(binutils: Binutils, a: Build, b: Build): Promise<s
  * Register comparison tools with the MCP server
  */
 export function registerCompareTools(server: McpServer, binutils: Binutils): void {
-  // compare_binaries - High-level comparison
   server.tool(
     'compare_binaries',
     'Compare two builds of a program and say what changed: the functions whose code is different, with the first instruction that differs, then sizes, and added and removed symbols. Reads both files and changes nothing.',
@@ -152,7 +151,6 @@ export function registerCompareTools(server: McpServer, binutils: Binutils): voi
       })
   );
 
-  // diff_symbols - Detailed symbol diff
   server.tool(
     'diff_symbols',
     'List the symbols that were added, removed or resized between two binaries. It goes by name and size. To see code that changed without changing size, use compare_binaries. Reads both files and changes nothing.',
@@ -226,7 +224,6 @@ export function registerCompareTools(server: McpServer, binutils: Binutils): voi
       })
   );
 
-  // diff_sections - Section comparison
   server.tool(
     'diff_sections',
     'Compare the sections of two binaries: added, removed, resized, and the ones whose bytes differ at the same size. Reads both files and changes nothing.',
@@ -283,7 +280,6 @@ export function registerCompareTools(server: McpServer, binutils: Binutils): voi
       })
   );
 
-  // hexdump_section - Hex dump of a section
   server.tool(
     'hexdump_section',
     'Get a hex dump of a specific section or address range. Reads the file and changes nothing.',
