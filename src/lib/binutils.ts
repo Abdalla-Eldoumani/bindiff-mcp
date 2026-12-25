@@ -1,5 +1,5 @@
 import { execFile } from 'child_process';
-import { realpath, stat } from 'fs/promises';
+import { readFile, realpath, stat } from 'fs/promises';
 import path from 'path';
 import { promisify } from 'util';
 import { parseNmOutput, parseReadelfHeader } from './parser.js';
@@ -120,6 +120,13 @@ export class Binutils {
       if (!String(error).includes('Command not found')) throw error;
       throw new Error('This is an ARM64 file. Install binutils-aarch64-linux-gnu to disassemble it.');
     });
+  }
+
+  /**
+   * Read the bytes of a file
+   */
+  async read(binary: string): Promise<Buffer> {
+    return readFile(await this.resolveFile(binary));
   }
 
   /**
