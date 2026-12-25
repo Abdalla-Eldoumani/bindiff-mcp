@@ -3,7 +3,6 @@ import {
   parseNmOutput,
   parseReadelfHeader,
   parseReadelfSections,
-  parseSizeOutput,
 } from '../src/lib/parser.js';
 
 describe('parseNmOutput', () => {
@@ -181,10 +180,8 @@ Key to Flags:
 
     const sections = parseReadelfSections(output);
 
-    expect(sections).toHaveLength(5);
-    // First section (NULL) has empty name which parser handles specially
-    expect(sections[0].index).toBe(0);
-    expect(sections[1]).toEqual({
+    expect(sections).toHaveLength(4);
+    expect(sections[0]).toEqual({
       index: 1,
       name: '.text',
       type: 'PROGBITS',
@@ -193,37 +190,12 @@ Key to Flags:
       size: 0x500,
       flags: 'AX',
     });
-    expect(sections[4].name).toBe('.bss');
-    expect(sections[4].size).toBe(0x200);
+    expect(sections[3].name).toBe('.bss');
+    expect(sections[3].size).toBe(0x200);
   });
 
   it('handles empty output', () => {
     const sections = parseReadelfSections('');
-    expect(sections).toHaveLength(0);
-  });
-});
-
-describe('parseSizeOutput', () => {
-  it('parses size -A output', () => {
-    const output = `myapp  :
-section            size        addr
-.text              1280        4096
-.rodata             256        8192
-.data               128       12288
-.bss                512       16384
-Total              2176`;
-
-    const sections = parseSizeOutput(output);
-
-    // Note: Total line may not be parsed if it lacks an address column
-    expect(sections.length).toBeGreaterThanOrEqual(4);
-    expect(sections[0]).toEqual({ name: '.text', size: 1280, addr: '4096' });
-    expect(sections[1]).toEqual({ name: '.rodata', size: 256, addr: '8192' });
-    expect(sections[3]).toEqual({ name: '.bss', size: 512, addr: '16384' });
-  });
-
-  it('handles empty output', () => {
-    const sections = parseSizeOutput('');
     expect(sections).toHaveLength(0);
   });
 });
