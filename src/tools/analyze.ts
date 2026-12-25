@@ -11,7 +11,6 @@ import { READ_ONLY, reply } from './reply.js';
  * Register analysis tools with the MCP server
  */
 export function registerAnalyzeTools(server: McpServer, binutils: Binutils): void {
-  // analyze_binary - Comprehensive binary analysis
   server.tool(
     'analyze_binary',
     'Describe a compiled program or library: architecture, entry point, section sizes and symbol counts. Reads the file and changes nothing.',
@@ -91,7 +90,6 @@ export function registerAnalyzeTools(server: McpServer, binutils: Binutils): voi
       })
   );
 
-  // list_symbols - List symbols from a binary
   server.tool(
     'list_symbols',
     'List the symbols of a binary file. The undefined ones are what it imports. Reads the file and changes nothing.',
@@ -141,7 +139,6 @@ export function registerAnalyzeTools(server: McpServer, binutils: Binutils): voi
       })
   );
 
-  // list_functions - List functions with their sizes
   server.tool(
     'list_functions',
     'List all functions in a binary with their sizes. Reads the file and changes nothing.',
@@ -204,7 +201,6 @@ export function registerAnalyzeTools(server: McpServer, binutils: Binutils): voi
       })
   );
 
-  // get_sections - List sections in a binary
   server.tool(
     'get_sections',
     'List all sections in an ELF binary. Reads the file and changes nothing.',
@@ -239,7 +235,6 @@ export function registerAnalyzeTools(server: McpServer, binutils: Binutils): voi
       })
   );
 
-  // disassemble_function - Disassemble a specific function
   server.tool(
     'disassemble_function',
     'Disassemble a specific function from a binary, x86 or ARM64. Reads the file and never runs it.',
@@ -270,7 +265,6 @@ export function registerAnalyzeTools(server: McpServer, binutils: Binutils): voi
       })
   );
 
-  // get_size_breakdown - Detailed size analysis
   server.tool(
     'get_size_breakdown',
     'List the largest sections and symbols of a binary. Reads the file and changes nothing.',
