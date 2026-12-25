@@ -6,7 +6,7 @@ import { promisify } from 'util';
 const execFileAsync = promisify(execFile);
 
 const DEFAULT_TIMEOUT = 30000; // 30 seconds
-const MAX_OUTPUT = 50 * 1024 * 1024; // 50MB buffer for large binaries
+const MAX_OUTPUT = 50 * 1024 * 1024; // 50 MB
 
 const TOOLS = ['nm', 'objdump', 'readelf'];
 
@@ -34,15 +34,18 @@ export class Binutils {
       });
       return stdout;
     } catch (error) {
-      const err = error as NodeJS.ErrnoException & { stderr?: string };
+      const err = error as NodeJS.ErrnoException & { stderr?: string; killed?: boolean };
       if (err.code === 'ENOENT') {
         throw new Error(`Command not found: ${command}. Ensure GNU binutils is installed and in PATH.`);
       }
-      if (err.code === 'ETIMEDOUT') {
-        throw new Error(`Command timed out: ${command} ${args.join(' ')}`);
+      if (err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+        throw new Error(`${command} printed more than 50 MB, which is the most this server reads.`);
+      }
+      if (err.killed) {
+        throw new Error(`${command} was stopped after ${DEFAULT_TIMEOUT / 1000} seconds.`);
       }
       if (err.stderr) {
-        throw new Error(`${command} error: ${err.stderr}`);
+        throw new Error(`${command} error: ${err.stderr.slice(0, 2000).trim()}`);
       }
       throw error;
     }
