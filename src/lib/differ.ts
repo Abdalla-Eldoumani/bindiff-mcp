@@ -113,6 +113,26 @@ export function diffSections(oldSections: Section[], newSections: Section[]): Se
 }
 
 /**
+ * List the sections that are as long as before but hold different bytes
+ */
+export function sameSizeOtherBytes(
+  a: { bytes: Buffer; sections: Section[] },
+  b: { bytes: Buffer; sections: Section[] }
+): string[] {
+  const content = (file: Buffer, section: Section) => {
+    const start = parseInt(section.offset, 16);
+    return file.subarray(start, start + section.size);
+  };
+  return a.sections
+    .filter(old => {
+      const now = b.sections.find(s => s.name === old.name);
+      if (!now || now.size !== old.size || old.type === 'NOBITS') return false;
+      return !content(a.bytes, old).equals(content(b.bytes, now));
+    })
+    .map(s => s.name);
+}
+
+/**
  * Filter symbols by type
  */
 export function filterSymbols(
