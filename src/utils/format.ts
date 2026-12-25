@@ -34,13 +34,25 @@ export function formatSizeChange(bytes: number): string {
   return `${sign}${formatBytes(bytes)}`;
 }
 
+// Demangled C++ names can run to thousands of characters.
+const MAX_CELL = 160;
+
+/**
+ * Keep a name from the file inside its cell
+ */
+function formatCell(text = ''): string {
+  const cell = text.length > MAX_CELL ? `${text.slice(0, MAX_CELL - 3)}...` : text;
+  return cell.replace(/\|/g, '\\|');
+}
+
 /**
  * Create a markdown table from headers and rows
  */
-export function formatTable(headers: string[], rows: string[][]): string {
-  if (rows.length === 0) {
+export function formatTable(headers: string[], cells: string[][]): string {
+  if (cells.length === 0) {
     return '';
   }
+  const rows = cells.map(row => row.map(formatCell));
 
   // Calculate column widths
   const widths = headers.map((h, i) => {
