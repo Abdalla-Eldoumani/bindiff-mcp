@@ -2,6 +2,8 @@ import { execFile } from 'child_process';
 import { stat } from 'fs/promises';
 import path from 'path';
 import { promisify } from 'util';
+import { parseNmOutput } from './parser.js';
+import { Symbol } from './types.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -69,10 +71,20 @@ export class Binutils {
   }
 
   /**
-   * Run nm on a file
+   * List the symbols of a file. Installed programs are usually stripped, and then only the ones the
+   * loader needs are left, so the note says which kind these are.
    */
-  async nm(binary: string, args: string[]): Promise<string> {
-    return this.exec(`${this.prefix}nm`, [...args, await this.resolveFile(binary)]);
+  async symbols(binary: string, demangle = true): Promise<{ symbols: Symbol[]; note: string }> {
+    const args = ['--print-size', ...(demangle ? ['-C'] : []), await this.resolveFile(binary)];
+    const symbols = parseNmOutput(await this.exec(`${this.prefix}nm`, args));
+    if (symbols.length > 0) {
+      return { symbols, note: '' };
+    }
+    const dynamic = parseNmOutput(await this.exec(`${this.prefix}nm`, ['-D', ...args]));
+    const rest = dynamic.length > 0
+      ? 'These are its dynamic symbols, which are what it imports and exports.'
+      : 'It has no symbols left at all.';
+    return { symbols: dynamic, note: `_${binary} is stripped. ${rest}_\n\n` };
   }
 
   /**
