@@ -63,14 +63,6 @@ export function formatTable(headers: string[], rows: string[][]): string {
 }
 
 /**
- * Truncate a string to a maximum length with ellipsis
- */
-export function truncate(str: string, maxLength: number): string {
-  if (str.length <= maxLength) return str;
-  return str.slice(0, maxLength - 3) + '...';
-}
-
-/**
  * Format a symbol type character to a human-readable description
  */
 export function formatSymbolType(type: string): string {
@@ -91,13 +83,4 @@ export function formatSymbolType(type: string): string {
     'N': 'debug symbol',
   };
   return types[type] || type;
-}
-
-/**
- * Format hex address for display
- */
-export function formatAddress(address: string): string {
-  // Normalize to 16 chars for 64-bit addresses
-  const clean = address.replace(/^0x/i, '');
-  return '0x' + clean.padStart(16, '0');
 }
