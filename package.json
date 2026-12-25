@@ -1,21 +1,43 @@
 {
   "name": "bindiff-mcp",
-  "version": "1.0.0",
+  "version": "1.1.0",
+  "description": "MCP server that compares two builds of a program and names the functions that changed",
   "type": "module",
+  "license": "MIT",
+  "author": "Abdalla Eldoumani (https://abdallaeldoumani.com)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Abdalla-Eldoumani/bindiff-mcp.git"
+  },
+  "homepage": "https://github.com/Abdalla-Eldoumani/bindiff-mcp#readme",
+  "bugs": "https://github.com/Abdalla-Eldoumani/bindiff-mcp/issues",
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "elf",
+    "binutils",
+    "disassembly",
+    "diff"
+  ],
   "main": "dist/index.js",
   "bin": {
-    "bindiff-mcp": "./dist/index.js"
+    "bindiff-mcp": "dist/index.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20"
   },
   "scripts": {
     "build": "tsc",
     "dev": "tsx watch src/index.ts",
     "start": "node dist/index.js",
-    "test": "vitest"
+    "test": "tsc && vitest run",
+    "clean": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\"",
+    "prepublishOnly": "npm run clean && npm run build"
   },
-  "keywords": [],
-  "author": "",
-  "license": "MIT",
-  "description": "MCP server for binary analysis and comparison using GNU binutils",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
     "zod": "^4.6.7"
