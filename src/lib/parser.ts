@@ -139,7 +139,8 @@ export function parseReadelfSections(output: string): Section[] {
       /\[\s*(\d+)\]\s+(\S*)\s+(\S+)\s+([0-9a-f]+)\s+([0-9a-f]+)\s+([0-9a-f]+)\s+[0-9a-f]+\s*(\S*)/i
     );
 
-    if (match) {
+    // Number 0 is an empty row that every ELF file starts with.
+    if (match && match[1] !== '0') {
       sections.push({
         index: parseInt(match[1], 10),
         name: match[2] || '(null)',
@@ -148,37 +149,6 @@ export function parseReadelfSections(output: string): Section[] {
         offset: match[5],
         size: parseInt(match[6], 16),
         flags: match[7] || '',
-      });
-    }
-  }
-
-  return sections;
-}
-
-/**
- * Parse output from `size -A` command
- *
- * Format:
- * filename  :
- * section            size        addr
- * .text              1234        0x1000
- */
-export function parseSizeOutput(output: string): Array<{ name: string; size: number; addr: string }> {
-  const sections: Array<{ name: string; size: number; addr: string }> = [];
-
-  for (const line of output.split('\n')) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.includes(':') || trimmed.startsWith('section')) {
-      continue;
-    }
-
-    // Format: .section_name  size  address
-    const match = trimmed.match(/^(\S+)\s+(\d+)\s+(\d+|0x[0-9a-f]+)?/i);
-    if (match) {
-      sections.push({
-        name: match[1],
-        size: parseInt(match[2], 10),
-        addr: match[3] || '0',
       });
     }
   }
