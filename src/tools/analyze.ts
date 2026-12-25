@@ -1,9 +1,11 @@
 import { z } from 'zod';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { Binutils } from '../lib/binutils.js';
-import { parseNmOutput, parseReadelfHeader, parseReadelfSections } from '../lib/parser.js';
+import { parseDisassembly, parseReadelfHeader, parseReadelfSections } from '../lib/parser.js';
 import { filterDefinedSymbols, filterUndefinedSymbols } from '../lib/differ.js';
 import { formatBytes, formatTable, formatSymbolType } from '../utils/format.js';
+import { matchNames } from '../utils/match.js';
+import { READ_ONLY, reply } from './reply.js';
 
 /**
  * Register analysis tools with the MCP server
@@ -12,13 +14,14 @@ export function registerAnalyzeTools(server: McpServer, binutils: Binutils): voi
   // analyze_binary - Comprehensive binary analysis
   server.tool(
     'analyze_binary',
-    'Analyze a binary file and return comprehensive information about its structure',
+    'Describe a compiled program or library: architecture, entry point, section sizes and symbol counts. Reads the file and changes nothing.',
     {
       binary_path: z.string().describe('Path to the binary file to analyze'),
       detailed: z.boolean().optional().describe('Include detailed symbol breakdown'),
     },
-    async ({ binary_path, detailed }) => {
-      try {
+    READ_ONLY,
+    ({ binary_path, detailed }) =>
+      reply('analyzing binary', async () => {
         // Get ELF header info
         const headerOutput = await binutils.readelf(binary_path, ['-h']);
         const header = parseReadelfHeader(headerOutput);
@@ -28,8 +31,7 @@ export function registerAnalyzeTools(server: McpServer, binutils: Binutils): voi
         const sections = parseReadelfSections(sectionsOutput);
 
         // Get symbols
-        const symbolsOutput = await binutils.nm(binary_path, ['--print-size', '-C']);
-        const symbols = parseNmOutput(symbolsOutput);
+        const { symbols, note } = await binutils.symbols(binary_path);
 
         const definedSymbols = filterDefinedSymbols(symbols);
         const functionSymbols = definedSymbols.filter(s => s.type === 'T' || s.type === 't');
@@ -59,6 +61,7 @@ export function registerAnalyzeTools(server: McpServer, binutils: Binutils): voi
         result += `| .bss (uninitialized) | ${formatBytes(bssSection?.size ?? 0)} |\n\n`;
 
         result += `### Symbol Summary\n`;
+        result += note;
         result += `- **Functions**: ${functionSymbols.length}\n`;
         result += `- **Data objects**: ${dataSymbols.length}\n`;
         result += `- **Total defined symbols**: ${definedSymbols.length}\n`;
@@ -84,21 +87,14 @@ export function registerAnalyzeTools(server: McpServer, binutils: Binutils): voi
           }
         }
 
-        return { content: [{ type: 'text', text: result }] };
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        return {
-          content: [{ type: 'text', text: `Error analyzing binary: ${message}` }],
-          isError: true,
-        };
-      }
-    }
+        return result;
+      })
   );
 
   // list_symbols - List symbols from a binary
   server.tool(
     'list_symbols',
-    'List symbols from a binary file',
+    'List the symbols of a binary file. The undefined ones are what it imports. Reads the file and changes nothing.',
     {
       binary_path: z.string().describe('Path to the binary file'),
       symbol_type: z
@@ -107,15 +103,11 @@ export function registerAnalyzeTools(server: McpServer, binutils: Binutils): voi
         .describe('Filter by symbol type'),
       demangle: z.boolean().optional().default(true).describe('Demangle C++ symbol names'),
     },
-    async ({ binary_path, symbol_type, demangle }) => {
-      try {
-        const args = ['--print-size'];
-        if (demangle) {
-          args.push('-C');
-        }
-
-        const output = await binutils.nm(binary_path, args);
-        let symbols = parseNmOutput(output);
+    READ_ONLY,
+    ({ binary_path, symbol_type, demangle }) =>
+      reply('listing symbols', async () => {
+        const { symbols: all, note } = await binutils.symbols(binary_path, demangle);
+        let symbols = all;
 
         // Filter by type
         if (symbol_type === 'defined') {
@@ -125,6 +117,7 @@ export function registerAnalyzeTools(server: McpServer, binutils: Binutils): voi
         }
 
         let result = `## Symbols in ${binary_path}\n\n`;
+        result += note;
         result += `Total: ${symbols.length} symbols\n\n`;
 
         if (symbols.length === 0) {
@@ -144,21 +137,14 @@ export function registerAnalyzeTools(server: McpServer, binutils: Binutils): voi
           }
         }
 
-        return { content: [{ type: 'text', text: result }] };
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        return {
-          content: [{ type: 'text', text: `Error listing symbols: ${message}` }],
-          isError: true,
-        };
-      }
-    }
+        return result;
+      })
   );
 
   // list_functions - List functions with their sizes
   server.tool(
     'list_functions',
-    'List all functions in a binary with their sizes',
+    'List all functions in a binary with their sizes. Reads the file and changes nothing.',
     {
       binary_path: z.string().describe('Path to the binary file'),
       sort_by: z
@@ -166,27 +152,20 @@ export function registerAnalyzeTools(server: McpServer, binutils: Binutils): voi
         .optional()
         .default('size')
         .describe('Sort order for functions'),
-      filter: z.string().optional().describe('Regex pattern to filter function names'),
+      filter: z.string().max(500).optional().describe('Regex pattern to filter function names'),
     },
-    async ({ binary_path, sort_by, filter }) => {
-      try {
-        const output = await binutils.nm(binary_path, ['--print-size', '-C']);
-        let symbols = parseNmOutput(output);
+    READ_ONLY,
+    ({ binary_path, sort_by, filter }) =>
+      reply('listing functions', async () => {
+        const { symbols, note } = await binutils.symbols(binary_path);
 
         // Filter to functions only (T, t types)
         let functions = symbols.filter(s => s.type === 'T' || s.type === 't');
 
         // Apply regex filter if provided
         if (filter) {
-          try {
-            const regex = new RegExp(filter);
-            functions = functions.filter(f => regex.test(f.name));
-          } catch {
-            return {
-              content: [{ type: 'text', text: `Invalid regex pattern: ${filter}` }],
-              isError: true,
-            };
-          }
+          const matches = matchNames(functions.map(f => f.name), filter);
+          functions = functions.filter(f => matches.has(f.name));
         }
 
         // Sort
@@ -201,6 +180,7 @@ export function registerAnalyzeTools(server: McpServer, binutils: Binutils): voi
         const totalSize = functions.reduce((sum, f) => sum + f.size, 0);
 
         let result = `## Functions in ${binary_path}\n\n`;
+        result += note;
         result += `**Total functions**: ${functions.length}\n`;
         result += `**Total code size**: ${formatBytes(totalSize)}\n\n`;
 
@@ -220,26 +200,20 @@ export function registerAnalyzeTools(server: McpServer, binutils: Binutils): voi
           }
         }
 
-        return { content: [{ type: 'text', text: result }] };
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        return {
-          content: [{ type: 'text', text: `Error listing functions: ${message}` }],
-          isError: true,
-        };
-      }
-    }
+        return result;
+      })
   );
 
   // get_sections - List sections in a binary
   server.tool(
     'get_sections',
-    'List all sections in an ELF binary',
+    'List all sections in an ELF binary. Reads the file and changes nothing.',
     {
       binary_path: z.string().describe('Path to the binary file'),
     },
-    async ({ binary_path }) => {
-      try {
+    READ_ONLY,
+    ({ binary_path }) =>
+      reply('getting sections', async () => {
         const output = await binutils.readelf(binary_path, ['-S', '-W']);
         const sections = parseReadelfSections(output);
 
@@ -261,21 +235,14 @@ export function registerAnalyzeTools(server: McpServer, binutils: Binutils): voi
           result += formatTable(['#', 'Name', 'Type', 'Address', 'Size', 'Flags'], rows);
         }
 
-        return { content: [{ type: 'text', text: result }] };
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        return {
-          content: [{ type: 'text', text: `Error getting sections: ${message}` }],
-          isError: true,
-        };
-      }
-    }
+        return result;
+      })
   );
 
   // disassemble_function - Disassemble a specific function
   server.tool(
     'disassemble_function',
-    'Disassemble a specific function from a binary',
+    'Disassemble a specific function from a binary, x86 or ARM64. Reads the file and never runs it.',
     {
       binary_path: z.string().describe('Path to the binary file'),
       function_name: z.string().describe('Name of the function to disassemble'),
@@ -285,78 +252,38 @@ export function registerAnalyzeTools(server: McpServer, binutils: Binutils): voi
         .default('intel')
         .describe('Assembly syntax (x86 only)'),
     },
-    async ({ binary_path, function_name, syntax }) => {
-      try {
-        const args = ['-d', '-C', `--disassembler-options=${syntax}`];
-        const output = await binutils.objdump(binary_path, args);
-
-        // Extract the specific function
-        const lines = output.split('\n');
-        const functionLines: string[] = [];
-        let inFunction = false;
-        let foundFunction = false;
-
-        for (const line of lines) {
-          // Function start: address <function_name>:
-          if (line.includes(`<${function_name}>:`)) {
-            inFunction = true;
-            foundFunction = true;
-            functionLines.push(line);
-            continue;
-          }
-
-          if (inFunction) {
-            // End of function: empty line followed by another function, or just another function
-            if (line.trim() === '' && functionLines.length > 1) {
-              // Check if next meaningful content is a new function
-              break;
-            }
-            if (line.match(/^[0-9a-f]+\s+<[^>]+>:$/i) && functionLines.length > 0) {
-              break;
-            }
-            functionLines.push(line);
-          }
-        }
-
-        if (!foundFunction) {
-          return {
-            content: [
-              { type: 'text', text: `Function '${function_name}' not found in binary.` },
-            ],
-            isError: true,
-          };
+    READ_ONLY,
+    ({ binary_path, function_name, syntax }) =>
+      reply('disassembling function', async () => {
+        const output = await binutils.disassemble(binary_path, [`--disassembler-options=${syntax}`]);
+        const code = parseDisassembly(output, function_name);
+        if (code === null) {
+          throw new Error(`There's no function called ${function_name}. list_functions shows the names it has.`);
         }
 
         let result = `## Disassembly: ${function_name}\n\n`;
         result += '```asm\n';
-        result += functionLines.join('\n');
+        result += code;
         result += '\n```';
 
-        return { content: [{ type: 'text', text: result }] };
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        return {
-          content: [{ type: 'text', text: `Error disassembling function: ${message}` }],
-          isError: true,
-        };
-      }
-    }
+        return result;
+      })
   );
 
   // get_size_breakdown - Detailed size analysis
   server.tool(
     'get_size_breakdown',
-    'Get detailed size breakdown showing largest symbols and sections',
+    'List the largest sections and symbols of a binary. Reads the file and changes nothing.',
     {
       binary_path: z.string().describe('Path to the binary file'),
-      top_n: z.number().optional().default(20).describe('Number of top symbols to show'),
+      top_n: z.number().int().min(1).max(200).optional().default(20).describe('Number of top symbols to show (1-200)'),
       by_section: z.boolean().optional().default(false).describe('Group by section'),
     },
-    async ({ binary_path, top_n, by_section }) => {
-      try {
+    READ_ONLY,
+    ({ binary_path, top_n, by_section }) =>
+      reply('getting size breakdown', async () => {
         // Get symbols
-        const symbolsOutput = await binutils.nm(binary_path, ['--print-size', '-C']);
-        const symbols = parseNmOutput(symbolsOutput);
+        const { symbols, note } = await binutils.symbols(binary_path);
         const definedSymbols = filterDefinedSymbols(symbols);
 
         // Get sections
@@ -364,6 +291,7 @@ export function registerAnalyzeTools(server: McpServer, binutils: Binutils): voi
         const sections = parseReadelfSections(sectionsOutput);
 
         let result = `## Size Breakdown: ${binary_path}\n\n`;
+        result += note;
 
         // Section sizes
         result += `### Section Sizes\n`;
@@ -420,14 +348,7 @@ export function registerAnalyzeTools(server: McpServer, binutils: Binutils): voi
           }
         }
 
-        return { content: [{ type: 'text', text: result }] };
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        return {
-          content: [{ type: 'text', text: `Error getting size breakdown: ${message}` }],
-          isError: true,
-        };
-      }
-    }
+        return result;
+      })
   );
 }
